@@ -1,55 +1,110 @@
-name: Build Android APK
+name: Build Lucky Bag APK
 
 on:
   push:
-    branches: [main]
+    branches:
+      - main
     paths:
-      - 'LuckyBagAutoClicker-Android8.zip'
-      - '.github/workflows/build-apk.yml'
+      - "LuckyBagAutoClicker-Android8.zip"
   workflow_dispatch:
 
 permissions:
   contents: write
 
+concurrency:
+  group: lucky-bag-apk-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
   build:
+    name: Build Android APK
     runs-on: ubuntu-latest
     steps:
-      - name: Checkout repository
+      - name: Check out repository
         uses: actions/checkout@v4
 
-      - name: Verify source archive
+      - name: Verify source ZIP
+        shell: bash
         run: |
-          test -f LuckyBagAutoClicker-Android8.zip
-          unzip -t LuckyBagAutoClicker-Android8.zip
+          if [ ! -f "LuckyBagAutoClicker-Android8.zip" ]; then
+            echo "::error::Missing LuckyBagAutoClicker-Android8.zip. Upload that file to the repository root."
+            exit 1
+          fi
+          unzip -t "LuckyBagAutoClicker-Android8.zip"
 
-      - name: Extract project
-        run: unzip -q LuckyBagAutoClicker-Android8.zip
-
-      - name: Set up JDK 17
+      - name: Set up Java 17
         uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: '17'
+          java-version: "17"
 
       - name: Set up Android SDK
         uses: android-actions/setup-android@v3
 
-      - name: Set up Gradle
+      - name: Set up Gradle 8.2.1
         uses: gradle/actions/setup-gradle@v4
         with:
-          gradle-version: '8.2.1'
+          gradle-version: "8.2.1"
+
+      - name: Extract Android project
+        shell: bash
+        run: |
+          mkdir -p extracted
+          unzip -q "LuckyBagAutoClicker-Android8.zip" -d extracted
+
+          SETTINGS_FILE="$(find extracted -type f -name settings.gradle -print -quit)"
+          if [ -z "$SETTINGS_FILE" ]; then
+            SETTINGS_FILE="$(find extracted -type f -name settings.gradle.kts -print -quit)"
+          fi
+
+          if [ -z "$SETTINGS_FILE" ]; then
+            echo "::error::Could not find settings.gradle or settings.gradle.kts inside the ZIP."
+            echo "Archive contents:"
+            unzip -l "LuckyBagAutoClicker-Android8.zip"
+            exit 1
+          fi
+
+          PROJECT_DIR="$(dirname "$SETTINGS_FILE")"
+          if [ ! -f "$PROJECT_DIR/app/build.gradle" ] && [ ! -f "$PROJECT_DIR/app/build.gradle.kts" ]; then
+            echo "::error::The extracted project does not contain an app Gradle module."
+            exit 1
+          fi
+
+          echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
+          echo "Found Android project at: $PROJECT_DIR"
 
       - name: Build debug APK
-        run: gradle --no-daemon -p LuckyBagAutoClicker assembleDebug
+        shell: bash
+        run: |
+          gradle -p "$PROJECT_DIR" --no-daemon --stacktrace :app:assembleDebug
+
+          APK="$PROJECT_DIR/app/build/outputs/apk/debug/app-debug.apk"
+          if [ ! -f "$APK" ]; then
+            echo "::error::The expected APK was not produced at $APK"
+            find "$PROJECT_DIR/app/build/outputs" -maxdepth 5 -type f 2>/dev/null || true
+            exit 1
+          fi
+
+          echo "APK_PATH=$APK" >> "$GITHUB_ENV"
+
+      - name: Upload APK as workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: LuckyBag-Android8-APK
+          path: ${{ env.APK_PATH }}
+          if-no-files-found: error
+          retention-days: 30
 
       - name: Publish APK as GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v1.0.0-build-${{ github.run_number }}
-          name: Lucky Bag AutoClicker v1.0.0 (build ${{ github.run_number }})
+          tag_name: lucky-bag-build-${{ github.run_number }}
+          target_commitish: ${{ github.sha }}
+          name: Lucky Bag Android APK - build ${{ github.run_number }}
           body: |
-            Automatically built Android debug APK from the uploaded source archive.
-            Minimum Android version: 8.0 (API 26).
-          files: LuckyBagAutoClicker/app/build/outputs/apk/debug/app-debug.apk
+            Automatically built from the Android project ZIP in this repository.
+
+            This is a debug APK for testing. Android may ask you to allow installation from this source.
+          files: ${{ env.APK_PATH }}
           fail_on_unmatched_files: true
+          generate_release_notes: true
