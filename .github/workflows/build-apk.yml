@@ -5,7 +5,7 @@ on:
     branches:
       - main
     paths:
-      - "LuckyBagAutoClicker-Android8.zip"
+      - "source-archive/part-*.b64"
       - ".github/workflows/build-apk.yml"
       - "build-trigger.txt"
   workflow_dispatch:
@@ -25,13 +25,18 @@ jobs:
       - name: Check out repository
         uses: actions/checkout@v4
 
-      - name: Verify source ZIP
+      - name: Reconstruct and verify replacement source ZIP
         shell: bash
         run: |
-          if [ ! -f "LuckyBagAutoClicker-Android8.zip" ]; then
-            echo "::error::Missing LuckyBagAutoClicker-Android8.zip. Upload that file to the repository root."
+          shopt -s nullglob
+          PARTS=(source-archive/part-*.b64)
+          if [ "${#PARTS[@]}" -ne 9 ]; then
+            echo "::error::Expected 9 replacement archive parts, found ${#PARTS[@]}."
             exit 1
           fi
+
+          cat "${PARTS[@]}" > source-archive/replacement.zip.b64
+          base64 --decode source-archive/replacement.zip.b64 > LuckyBagAutoClicker-Android8.zip
           unzip -t "LuckyBagAutoClicker-Android8.zip"
 
       - name: Set up Java 17
@@ -108,13 +113,14 @@ jobs:
           retention-days: 30
 
       - name: Publish APK as GitHub Release
+        continue-on-error: true
         uses: softprops/action-gh-release@v2
         with:
           tag_name: lucky-bag-build-${{ github.run_number }}
           target_commitish: ${{ github.sha }}
           name: Lucky Bag Android APK - build ${{ github.run_number }}
           body: |
-            Automatically built from the Android project ZIP in this repository.
+            Automatically built from the replacement Android source archive.
 
             This is a debug APK for testing. Android may ask you to allow installation from this source.
           files: ${{ env.APK_PATH }}
