@@ -25,14 +25,199 @@ jobs:
       - name: Check out repository
         uses: actions/checkout@v4
 
-      - name: Verify replacement source ZIP
+      - name: Verify and repair replacement source ZIP
         shell: bash
         run: |
           if [ ! -f "LuckyBagAutoClicker-Android8.zip" ]; then
             echo "::error::Replacement source ZIP is missing from the repository root."
             exit 1
           fi
-          unzip -t "LuckyBagAutoClicker-Android8.zip"
+
+          if ! unzip -t "LuckyBagAutoClicker-Android8.zip"; then
+            echo "ZIP directory verification failed; attempting to rebuild the central directory."
+            zip -FF "LuckyBagAutoClicker-Android8.zip" --out "LuckyBagAutoClicker-repaired.zip"
+            unzip -t "LuckyBagAutoClicker-repaired.zip"
+            mv "LuckyBagAutoClicker-repaired.zip" "LuckyBagAutoClicker-Android8.zip"
+          fi
+
+          unzip -Z1 "LuckyBagAutoClicker-Android8.zip" | grep -E '(^|/)settings\.gradle
+      - name: Set up Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Install required Android SDK packages
+        shell: bash
+        run: |
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          SDKMANAGER="$(find "$SDK_ROOT/cmdline-tools" -type f -name sdkmanager -print | sort -V | tail -n 1)"
+          if [ -z "$SDKMANAGER" ]; then
+            echo "::error::Could not find Android sdkmanager under $SDK_ROOT/cmdline-tools"
+            exit 1
+          fi
+
+          yes | "$SDKMANAGER" --licenses >/dev/null || true
+          "$SDKMANAGER" --install "platform-tools" "platforms;android-34" "build-tools;34.0.0"
+
+      - name: Set up Gradle 8.2.1
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.2.1"
+
+      - name: Extract Android project
+        shell: bash
+        run: |
+          mkdir -p extracted
+          unzip -q "LuckyBagAutoClicker-Android8.zip" -d extracted
+
+          SETTINGS_FILE="$(find extracted -type f -name settings.gradle -print -quit)"
+          if [ -z "$SETTINGS_FILE" ]; then
+            SETTINGS_FILE="$(find extracted -type f -name settings.gradle.kts -print -quit)"
+          fi
+
+          if [ -z "$SETTINGS_FILE" ]; then
+            echo "::error::Could not find settings.gradle or settings.gradle.kts inside the ZIP."
+            echo "Archive contents:"
+            unzip -l "LuckyBagAutoClicker-Android8.zip"
+            exit 1
+          fi
+
+          PROJECT_DIR="$(dirname "$SETTINGS_FILE")"
+          if [ ! -f "$PROJECT_DIR/app/build.gradle" ] && [ ! -f "$PROJECT_DIR/app/build.gradle.kts" ]; then
+            echo "::error::The extracted project does not contain an app Gradle module."
+            exit 1
+          fi
+
+          echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
+          echo "Found Android project at: $PROJECT_DIR"
+
+      - name: Build debug APK
+        shell: bash
+        run: |
+          gradle -p "$PROJECT_DIR" --no-daemon --stacktrace :app:assembleDebug
+
+          APK="$PROJECT_DIR/app/build/outputs/apk/debug/app-debug.apk"
+          if [ ! -f "$APK" ]; then
+            echo "::error::The expected APK was not produced at $APK"
+            find "$PROJECT_DIR/app/build/outputs" -maxdepth 5 -type f 2>/dev/null || true
+            exit 1
+          fi
+
+          echo "APK_PATH=$APK" >> "$GITHUB_ENV"
+
+      - name: Upload APK as workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: LuckyBag-Android8-APK
+          path: ${{ env.APK_PATH }}
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Publish APK as GitHub Release
+        continue-on-error: true
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: lucky-bag-build-${{ github.run_number }}
+          target_commitish: ${{ github.sha }}
+          name: Lucky Bag Android APK - build ${{ github.run_number }}
+          body: |
+            Automatically built from the replacement Android source archive.
+
+            This is a debug APK for testing. Android may ask you to allow installation from this source.
+          files: ${{ env.APK_PATH }}
+          fail_on_unmatched_files: true
+          generate_release_notes: true
+ >/dev/null
+          unzip -Z1 "LuckyBagAutoClicker-Android8.zip" | grep -E '(^|/)app/build\.gradle
+      - name: Set up Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Install required Android SDK packages
+        shell: bash
+        run: |
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          SDKMANAGER="$(find "$SDK_ROOT/cmdline-tools" -type f -name sdkmanager -print | sort -V | tail -n 1)"
+          if [ -z "$SDKMANAGER" ]; then
+            echo "::error::Could not find Android sdkmanager under $SDK_ROOT/cmdline-tools"
+            exit 1
+          fi
+
+          yes | "$SDKMANAGER" --licenses >/dev/null || true
+          "$SDKMANAGER" --install "platform-tools" "platforms;android-34" "build-tools;34.0.0"
+
+      - name: Set up Gradle 8.2.1
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.2.1"
+
+      - name: Extract Android project
+        shell: bash
+        run: |
+          mkdir -p extracted
+          unzip -q "LuckyBagAutoClicker-Android8.zip" -d extracted
+
+          SETTINGS_FILE="$(find extracted -type f -name settings.gradle -print -quit)"
+          if [ -z "$SETTINGS_FILE" ]; then
+            SETTINGS_FILE="$(find extracted -type f -name settings.gradle.kts -print -quit)"
+          fi
+
+          if [ -z "$SETTINGS_FILE" ]; then
+            echo "::error::Could not find settings.gradle or settings.gradle.kts inside the ZIP."
+            echo "Archive contents:"
+            unzip -l "LuckyBagAutoClicker-Android8.zip"
+            exit 1
+          fi
+
+          PROJECT_DIR="$(dirname "$SETTINGS_FILE")"
+          if [ ! -f "$PROJECT_DIR/app/build.gradle" ] && [ ! -f "$PROJECT_DIR/app/build.gradle.kts" ]; then
+            echo "::error::The extracted project does not contain an app Gradle module."
+            exit 1
+          fi
+
+          echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
+          echo "Found Android project at: $PROJECT_DIR"
+
+      - name: Build debug APK
+        shell: bash
+        run: |
+          gradle -p "$PROJECT_DIR" --no-daemon --stacktrace :app:assembleDebug
+
+          APK="$PROJECT_DIR/app/build/outputs/apk/debug/app-debug.apk"
+          if [ ! -f "$APK" ]; then
+            echo "::error::The expected APK was not produced at $APK"
+            find "$PROJECT_DIR/app/build/outputs" -maxdepth 5 -type f 2>/dev/null || true
+            exit 1
+          fi
+
+          echo "APK_PATH=$APK" >> "$GITHUB_ENV"
+
+      - name: Upload APK as workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: LuckyBag-Android8-APK
+          path: ${{ env.APK_PATH }}
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Publish APK as GitHub Release
+        continue-on-error: true
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: lucky-bag-build-${{ github.run_number }}
+          target_commitish: ${{ github.sha }}
+          name: Lucky Bag Android APK - build ${{ github.run_number }}
+          body: |
+            Automatically built from the replacement Android source archive.
+
+            This is a debug APK for testing. Android may ask you to allow installation from this source.
+          files: ${{ env.APK_PATH }}
+          fail_on_unmatched_files: true
+          generate_release_notes: true
+ >/dev/null
 
       - name: Set up Java 17
         uses: actions/setup-java@v4
